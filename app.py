@@ -14,6 +14,7 @@ from scsql.db import build_file
 from scsql.findings import finding
 from scsql.playground import MAX_ROWS, QueryRejected, prepare
 from scsql.questions import load_questions
+from scsql.ted import CPV_LABELS, TABLE, build_ted_file, load_ted_questions, snapshot_meta
 
 st.set_page_config(page_title="Supply Chain SQL Analytics", page_icon="📦", layout="wide")
 
@@ -35,8 +36,13 @@ def database() -> Path:
     return build_file(Path(tempfile.gettempdir()) / "scsql.duckdb")
 
 
-def run(sql: str) -> pd.DataFrame:
-    con = duckdb.connect(str(database()), read_only=True, config={"enable_external_access": False})
+@st.cache_resource(show_spinner="Loading the TED snapshot…")
+def ted_database() -> Path:
+    return build_ted_file(Path(tempfile.gettempdir()) / "scsql_ted.duckdb")
+
+
+def run(sql: str, db: Path | None = None) -> pd.DataFrame:
+    con = duckdb.connect(str(db or database()), read_only=True, config={"enable_external_access": False})
     try:
         return con.execute(sql).df()
     finally:
@@ -140,6 +146,111 @@ def chart(qid: str, df: pd.DataFrame) -> alt.Chart:
 
 
 # ---------------------------------------------------------------------------
+ERP_MODE = "Simulated ERP Warehouse (10 Queries)"
+TED_MODE = "Real Public EU TED Awards (Live SQL)"
+mode = st.radio("Dataset", [ERP_MODE, TED_MODE], horizontal=True, label_visibility="collapsed", key="mode")
+
+
+def playground(db: Path, tables: str, default: str) -> None:
+    st.title("SQL playground")
+    st.write(f"Write your own SELECT. The database is opened read-only; results are capped at {MAX_ROWS} rows. {tables}")
+    sql = st.text_area("SQL", default, height=220)
+    if st.button("Run query", type="primary"):
+        try:
+            result = run(prepare(sql), db)
+        except QueryRejected as exc:
+            st.warning(str(exc))
+        except duckdb.Error as exc:
+            st.error(f"Query failed: {exc}")
+        else:
+            st.caption(f"{len(result)} rows")
+            st.dataframe(result, hide_index=True, width="stretch")
+
+
+def ted_chart(qid: str, df: pd.DataFrame) -> alt.Chart:
+    if qid == "01_cpv_spend_breakdown":
+        return bar(df, "division", "awarded_eur", horizontal=True)
+    if qid == "02_buyer_concentration_hhi":
+        return bar(df.head(10), "buyer", "share_pct", horizontal=True)
+    d = df.assign(label=df["rank"].astype(str) + ". " + df["buyer"])
+    return (
+        alt.Chart(d)
+        .mark_line(point=True, color=ACCENT)
+        .encode(
+            x=alt.X("rank:Q", title="Awards, largest first"),
+            y=alt.Y("cumulative_share_pct:Q", title="Cumulative share of awarded value (%)", scale=alt.Scale(domain=[0, 100])),
+            tooltip=["rank", "buyer", "awarded_eur", "cumulative_share_pct"],
+        )
+    )
+
+
+if mode == TED_MODE:
+    meta = snapshot_meta()
+    ted_db = ted_database()
+    st.sidebar.title("EU TED public awards")
+    ted_page = st.sidebar.radio("Page", ["Snapshot", "3 SQL queries", "SQL playground"], label_visibility="collapsed")
+    st.sidebar.caption("Real public data from TED, the EU's procurement journal. Unpriced notices are counted, never estimated.")
+    st.sidebar.markdown("[Source on GitHub](https://github.com/insan-sll/supply-chain-sql-analytics)")
+    window = run(f"SELECT MIN(publication_date) AS first, MAX(publication_date) AS last FROM {TABLE}", ted_db).iloc[0]
+    caveat = (
+        f"Snapshot of the {meta['notices']} most recent German contract award notices in CPV 31, 34 and 42, "
+        f"published {window['first']:%Y-%m-%d} to {window['last']:%Y-%m-%d} and retrieved {str(meta['retrieved_at'])[:10]} "
+        f"(out of {int(meta['total_matching']):,} matching notices on TED). A few days of notices, not a market view."
+    )
+
+    if ted_page == "Snapshot":
+        st.title("EU TED public awards")
+        st.write(
+            "Real contract award notices from TED (Tenders Electronic Daily), where EU public buyers must publish "
+            "their awards. German buyers, industrial goods only: electrical equipment (CPV 31), transport equipment "
+            "(34) and industrial machinery (42). Loaded into its own DuckDB table, `ted_public_awards`."
+        )
+        st.info(caveat)
+        k = run(f"SELECT COUNT(*) AS n, COUNT(awarded_value) AS priced, SUM(awarded_value) AS eur FROM {TABLE}", ted_db).iloc[0]
+        hhi = run(next(q.sql for q in load_ted_questions() if q.id.startswith("02")), ted_db)["buyer_hhi"].iloc[0]
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Notices", f"{k['n']}")
+        c2.metric("With a published value", f"{k['priced']}")
+        c3.metric("Awarded (priced only)", f"€{float(k['eur']) / 1e6:.1f} M")
+        c4.metric("Buyer HHI", f"{hhi:,.0f}")
+        st.subheader("Table `ted_public_awards`")
+        st.dataframe(
+            run(f"SELECT * EXCLUDE (url) FROM {TABLE} ORDER BY publication_date DESC", ted_db), hide_index=True, width="stretch"
+        )
+        st.caption(
+            "awarded_value is the notice total when published, else the sum of the winning tenders per lot. "
+            "TED placeholders (0, 0.01, 1, -1) are stored as NULL. Divisions: "
+            + "; ".join(f"{k} {v}" for k, v in CPV_LABELS.items())
+            + "."
+        )
+    elif ted_page == "3 SQL queries":
+        ted_questions = load_ted_questions()
+        titles = [f"{i}. {q.title}" for i, q in enumerate(ted_questions, start=1)]
+        choice = st.sidebar.selectbox("Query", range(len(ted_questions)), format_func=lambda i: titles[i])
+        q = ted_questions[choice]
+        st.title(titles[choice])
+        st.caption(caveat)
+        st.markdown(f"**Question:** {q.question}")
+        st.markdown(f"**Method:** {q.method}")
+        df = run(q.sql, ted_db)
+        st.altair_chart(ted_chart(q.id, df), width="stretch")
+        with st.expander("SQL", expanded=True):
+            st.code(q.sql, language="sql")
+        st.dataframe(df, hide_index=True, width="stretch")
+    else:
+        playground(
+            ted_db,
+            f"Table: `{TABLE}` (real TED snapshot; the ERP tables are not in this database).",
+            "SELECT cpv_division,\n"
+            "       COUNT(*) AS notices,\n"
+            "       COUNT(awarded_value) AS priced,\n"
+            "       ROUND(SUM(awarded_value)) AS awarded_eur\n"
+            f"FROM {TABLE}\n"
+            "GROUP BY cpv_division\n"
+            "ORDER BY awarded_eur DESC",
+        )
+    st.stop()
+
 st.sidebar.title("Supply Chain SQL Analytics")
 page = st.sidebar.radio("Page", ["Overview", "10 business questions", "SQL playground"], label_visibility="collapsed")
 st.sidebar.caption("Synthetic data: every company, product and number is invented.")
@@ -203,28 +314,14 @@ elif page == "10 business questions":
     st.dataframe(df, hide_index=True, width="stretch")
 
 else:
-    st.title("SQL playground")
-    st.write(
-        f"Write your own SELECT against the same database. It is opened read-only; results are capped at {MAX_ROWS} rows. "
-        "Tables: " + ", ".join(f"`{t}`" for t in TABLES) + ", plus the view `product_abc`."
-    )
-    default = (
+    playground(
+        database(),
+        "Tables: " + ", ".join(f"`{t}`" for t in TABLES) + ", plus the view `product_abc`.",
         "SELECT p.category,\n"
         "       COUNT(DISTINCT p.product_id) AS products,\n"
         "       ROUND(SUM(l.qty_shipped * l.unit_price)) AS revenue_eur\n"
         "FROM order_lines l\n"
         "JOIN products p USING (product_id)\n"
         "GROUP BY p.category\n"
-        "ORDER BY revenue_eur DESC"
+        "ORDER BY revenue_eur DESC",
     )
-    sql = st.text_area("SQL", default, height=220)
-    if st.button("Run query", type="primary"):
-        try:
-            result = run(prepare(sql))
-        except QueryRejected as exc:
-            st.warning(str(exc))
-        except duckdb.Error as exc:
-            st.error(f"Query failed: {exc}")
-        else:
-            st.caption(f"{len(result)} rows")
-            st.dataframe(result, hide_index=True, width="stretch")
