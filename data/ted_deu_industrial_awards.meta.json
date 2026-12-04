@@ -1,0 +1,8 @@
+{
+  "source": "https://api.ted.europa.eu/v3/notices/search",
+  "query": "buyer-country=DEU AND notice-type=can-standard AND classification-cpv IN (31000000 34000000 42000000) SORT BY publication-date DESC",
+  "retrieved_at": "2026-12-04T09:56:02+00:00",
+  "total_matching": 47424,
+  "notices": 100,
+  "note": "Same TED pull as the FLUX portfolio benchmarks (github.com/insan-sll/flux-port, BENCHMARKS.md). Refresh with scripts/fetch_ted_snapshot.py."
+}
