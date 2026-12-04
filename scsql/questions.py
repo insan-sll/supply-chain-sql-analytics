@@ -29,6 +29,6 @@ def _parse(text: str, qid: str) -> Question:
     return Question(qid, meta["title"], meta["question"], meta["method"], text.strip())
 
 
-def load_questions() -> list[Question]:
-    files = sorted((SQL_DIR / "queries").glob("*.sql"))
+def load_questions(folder: str = "queries") -> list[Question]:
+    files = sorted((SQL_DIR / folder).glob("*.sql"))
     return [_parse(f.read_text(encoding="utf-8"), f.stem) for f in files]
