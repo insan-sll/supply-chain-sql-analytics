@@ -122,7 +122,7 @@ their contract awards. `data/ted_deu_industrial_awards.csv` is one snapshot from
 API v3: the 100 most recent contract award notices from German buyers for electrical equipment (CPV 31),
 transport equipment (34) and industrial machinery (42), published 2026-12-01 to 2026-12-04, out of 47,424
 matching notices. `data/ted_deu_industrial_awards.meta.json` records the query and retrieval time. It is the
-same pull as the [FLUX benchmarks](https://github.com/insan-sll/flux-port/blob/main/BENCHMARKS.md), so the
+same pull as the [FLUX benchmarks](https://github.com/insan-sll/autonomous-contract-auditor/blob/main/benchmarks/BENCHMARKS.md), so the
 figures agree.
 
 Only 51 of the 100 notices publish an awarded value. The other 49 are stored with `awarded_value` NULL: they
